@@ -17,6 +17,10 @@ Main areas:
   `<plugin name>.log` next to the plugin, logs session start and end banners
   and makes the BigFix connection. setup_plugin_argparse(),
   get_plugin_logging_config() and plugin_session() are the parts it uses.
+  Invalid arguments are written to the log file too, since the plugin service
+  discards stderr. In a plugin definition, pass credentials as
+  `-u %MOUSERNAME% --password=%MOPASSWORD%`: the `=` form keeps an empty value
+  attached and allows a password that starts with `-`.
 - Connection: get_besapi_connection() tries explicit args first, then the
   local root server's own credentials, then env vars, then the besapi config
   file. The root server credentials come from the platform specific module,
@@ -41,6 +45,7 @@ See examples/bigfix_plugin_mqtt_homeassistant.py for a complete plugin.
 
 import argparse
 import contextlib
+import datetime
 import getpass
 import logging
 import logging.handlers
@@ -142,9 +147,76 @@ def get_invoke_file_name(verbose=0):
     return os.path.splitext(ntpath.basename(invoke_path))[0]
 
 
+def _get_default_log_file_path(verbose=0) -> str:
+    """Get the default plugin log file path: `<plugin name>.log` next to it."""
+    return os.path.join(
+        get_invoke_folder(verbose), get_invoke_file_name(verbose) + ".log"
+    )
+
+
+def _append_to_log_file(log_file_path: str, level_name: str, message: str) -> None:
+    """Append one line to the plugin log file, before logging is configured.
+
+    Used for argument errors, which happen before logging.basicConfig() and
+    would otherwise only go to stderr. The format matches
+    get_plugin_logging_config(). Never raises: this is best effort only.
+    """
+    timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S,%f")[:-3]
+    try:
+        with open(log_file_path, "a", encoding="utf-8") as log_file:
+            log_file.write(f"{timestamp} {level_name}:{message}\n")
+    except OSError:
+        pass
+
+
+class PluginArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser that also writes argument errors to the plugin log file.
+
+    The BigFix Server Plugin Service discards a plugin's stderr, so a plain
+    ArgumentParser error (exit code 2) leaves no trace at all, since it happens
+    before logging is configured. This writes the error to the plugin log file
+    first, then behaves as usual: usage and error on stderr, exit code 2.
+    """
+
+    # the log file for errors, empty for the default `<plugin name>.log`:
+    log_file_path = ""
+
+    def error(self, message):
+        """Log the argument error to the plugin log file, then exit."""
+        # NOTE: the arguments themselves are not logged, they may hold a password:
+        _append_to_log_file(
+            self.log_file_path or _get_default_log_file_path(),
+            "ERROR",
+            f"----- ERROR: invalid plugin arguments, exiting: {message} "
+            f"({len(sys.argv) - 1} arguments) ------",
+        )
+        super().error(message)
+
+
+class _OptionalValueAction(argparse.Action):
+    """Store an option's value, and note when it was given without one.
+
+    With `nargs="?"`, an option followed directly by another option, or at the
+    end of the command line, gets None instead of argparse exiting with an
+    error. `<dest>_missing_value` is set to True in that case, or when the value
+    is an empty string, so the caller can log it once logging is configured.
+    """
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        setattr(namespace, self.dest, values)
+        setattr(namespace, self.dest + "_missing_value", not values)
+
+
 def setup_plugin_argparse(plugin_args_required=False, description=None):
-    """Setup argparse for plugin use."""
-    arg_parser = argparse.ArgumentParser(
+    """Setup argparse for plugin use.
+
+    In a Server Plugin Service plugin definition, pass the password as
+    `--password=%MOPASSWORD%`, not `-p %MOPASSWORD%`. With the `=` form an
+    empty value stays attached to the option, and a password that starts with
+    `-` is not mistaken for another option. A bare `-p` with no value is
+    accepted anyway, and falls back to the local root server credentials.
+    """
+    arg_parser = PluginArgumentParser(
         description=description
         or "Provide command line arguments for REST URL, username, and password"
     )
@@ -172,8 +244,20 @@ def setup_plugin_argparse(plugin_args_required=False, description=None):
     arg_parser.add_argument(
         "-u", "--user", help="Specify the username", required=plugin_args_required
     )
+    # NOTE: nargs="?" because the plugin service substitutes an empty
+    # %MOPASSWORD% in some versions, turning `-p %MOPASSWORD% -v` into `-p -v`:
     arg_parser.add_argument(
-        "-p", "--password", help="Specify the password", required=False
+        "-p",
+        "--password",
+        help=(
+            "Specify the password, use --password=VALUE if it starts with `-`."
+            " Without a value, the local root server credentials are used."
+        ),
+        required=False,
+        nargs="?",
+        default=None,
+        const=None,
+        action=_OptionalValueAction,
     )
 
     return arg_parser
@@ -193,9 +277,7 @@ def get_plugin_logging_config(log_file_path="", verbose=0, console=True):
     """
 
     if not log_file_path or log_file_path == "":
-        log_file_path = os.path.join(
-            get_invoke_folder(verbose), get_invoke_file_name(verbose) + ".log"
-        )
+        log_file_path = _get_default_log_file_path(verbose)
 
     # set different log levels:
     log_level = logging.WARNING
@@ -642,15 +724,27 @@ def get_besconn_root_server() -> Union[besapi.besapi.BESConnection, None]:
     return _try_platform_utility("get_besconn_root_linux")
 
 
+def _get_password_arg(args: argparse.Namespace) -> Union[str, None]:
+    """Get the password arg, or None if it was not given or was empty."""
+    if args.password:
+        return args.password
+
+    if getattr(args, "password_missing_value", False):
+        # given as `-p` with no value, or empty, likely an empty %MOPASSWORD%:
+        logging.warning(
+            "-p/--password was given without a value,"
+            " using the local root server credentials instead."
+        )
+
+    return None
+
+
 def get_besapi_connection_args(
     args: argparse.Namespace,
 ) -> Union[besapi.besapi.BESConnection, None]:
     """Get connection to besapi using provided args."""
-    password = None
     bes_conn = None
-
-    if args.password:
-        password = args.password
+    password = _get_password_arg(args)
 
     # if user was provided as arg but password was not:
     if args.user and not password:
@@ -796,6 +890,9 @@ def init_plugin(
             wide default, so a plugin service can never hang forever.
     """
     parser = parser or setup_plugin_argparse()
+    # argument errors happen before logging is configured, log them here too:
+    if isinstance(parser, PluginArgumentParser):
+        parser.log_file_path = log_file_path
     # allow unknown args to be parsed instead of throwing an error:
     args, _unknown = parser.parse_known_args()
 
