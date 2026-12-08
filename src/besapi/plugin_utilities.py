@@ -157,35 +157,116 @@ def _get_default_log_file_path(verbose=0) -> str:
 def _append_to_log_file(log_file_path: str, level_name: str, message: str) -> None:
     """Append one line to the plugin log file, before logging is configured.
 
-    Used for argument errors, which happen before logging.basicConfig() and
-    would otherwise only go to stderr. The format matches
-    get_plugin_logging_config(). Never raises: this is best effort only.
+    For argument errors, in the format of get_plugin_logging_config(). An empty
+    log_file_path means `<plugin name>.log`. Never raises, this is best effort.
     """
-    timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S,%f")[:-3]
+    # NOTE: broad, never replace exit 2 with a traceback (non-UTF-8 argv, ...)
     try:
-        with open(log_file_path, "a", encoding="utf-8") as log_file:
+        log_file_path = log_file_path or _get_default_log_file_path()
+        timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S,%f")[:-3]
+        with open(
+            log_file_path, "a", encoding="utf-8", errors="backslashreplace"
+        ) as log_file:
             log_file.write(f"{timestamp} {level_name}:{message}\n")
-    except OSError:
+    except Exception:  # pylint: disable=broad-exception-caught
         pass
 
 
 class PluginArgumentParser(argparse.ArgumentParser):
-    """ArgumentParser that also writes argument errors to the plugin log file.
+    """ArgumentParser for plugins: keeps passwords intact, logs its errors.
 
-    The BigFix Server Plugin Service discards a plugin's stderr, so a plain
-    ArgumentParser error (exit code 2) leaves no trace at all, since it happens
-    before logging is configured. This writes the error to the plugin log file
-    first, then behaves as usual: usage and error on stderr, exit code 2.
+    The Server Plugin Service discards stderr, and argument errors happen
+    before logging is configured, so they would leave no trace. This writes
+    them to the plugin log file first, with argument values redacted, then
+    exits with code 2 as usual. It also keeps a password that starts with `-`
+    attached to `-p`, see _join_dash_passwords().
     """
 
     # the log file for errors, empty for the default `<plugin name>.log`:
     log_file_path = ""
+    # option strings whose next argument is a password:
+    password_option_strings = ("-p", "--password")
+    # argument values to redact from error messages, set by parse_known_args:
+    _redact_values: Sequence[str] = ()
+
+    def parse_known_args(self, args=None, namespace=None):
+        """Parse args after joining dash passwords, parse_args() uses this too."""
+        args = list(sys.argv[1:] if args is None else args)
+        args = self._join_dash_passwords(args)
+        self._redact_values = self._get_redact_values(args)
+        return super().parse_known_args(args, namespace)
+
+    def _is_dash_password(self, token: str) -> bool:
+        """Check if a token after `-p` is a password that starts with `-`.
+
+        False for an option string, with or without `=value`, or a cluster of
+        short flags without values like `-vv`. True for `-rS3cret`.
+        """
+        options = self._option_string_actions
+        if not token.startswith("-") or token == "--":
+            return False
+        if token in options or token.split("=", 1)[0] in options:
+            return False
+        if token.startswith("--") or len(token) < 3:
+            return True
+        return not all(
+            "-" + char in options and options["-" + char].nargs == 0
+            for char in token[1:]
+        )
+
+    def _join_dash_passwords(self, args: List[str]) -> List[str]:
+        """Join `-p <value>` into `--password=<value>` when value starts with `-`.
+
+        With nargs="?" argparse would otherwise parse such a password as other
+        options: `-p -rS3cret` would set the REST URL to `S3cret`. An option,
+        like the `-v` in `-p -v` from an empty %MOPASSWORD%, is left alone.
+        """
+        joined: List[str] = []
+        index = 0
+        while index < len(args):
+            token, rest = args[index], args[index + 1 : index + 2]
+            if token == "--":  # everything after `--` is positional
+                return joined + args[index:]
+            if token in self.password_option_strings and rest:
+                if self._is_dash_password(rest[0]):
+                    token, index = "--password=" + rest[0], index + 1
+            joined.append(token)
+            index += 1
+        return joined
+
+    def _get_redact_values(self, args: List[str]) -> List[str]:
+        """Get the argument values to never log, longest first.
+
+        Every argument except option names, plus the value part of `-o=value`
+        and `-ovalue`. Any value could be a password given in the wrong place.
+        """
+        values = set()
+        for token in args:
+            if token in self._option_string_actions:
+                continue
+            if token.startswith("--") and "=" not in token:
+                # an option name, possibly unknown, is useful and not a secret:
+                continue
+            values.add(token)
+            if "=" in token:
+                values.add(token.split("=", 1)[1])
+            if token.startswith("-") and not token.startswith("--"):
+                values.add(token[2:])
+        # short values would mangle words in the message, like "argument":
+        return sorted((v for v in values if len(v) >= 3), key=len, reverse=True)
+
+    def _redact(self, message: str) -> str:
+        """Replace argument values in an argparse error message with `***`."""
+        for value in self._redact_values:
+            message = message.replace(value, "***")
+        return message
 
     def error(self, message):
         """Log the argument error to the plugin log file, then exit."""
-        # NOTE: the arguments themselves are not logged, they may hold a password:
+        # NOTE: argparse quotes argument values in some messages:
+        message = self._redact(message)
         _append_to_log_file(
-            self.log_file_path or _get_default_log_file_path(),
+            self.log_file_path,
             "ERROR",
             f"----- ERROR: invalid plugin arguments, exiting: {message} "
             f"({len(sys.argv) - 1} arguments) ------",
@@ -212,10 +293,11 @@ def setup_plugin_argparse(plugin_args_required=False, description=None):
 
     In a Server Plugin Service plugin definition, pass the password as
     `--password=%MOPASSWORD%`, not `-p %MOPASSWORD%`. With the `=` form an
-    empty value stays attached to the option, and a password that starts with
-    `-` is not mistaken for another option. A bare `-p` with no value is
-    accepted anyway, and other ways to get the password are tried instead, if
-    available, such as the local root server credentials.
+    empty value stays attached to the option, and any password works.
+    `-p VALUE` also works for a password that starts with `-`, unless the
+    password is itself an option, like `-v`, or a cluster of flags like `-vc`.
+    A bare `-p` with no value is accepted, and other ways to get the password
+    are tried instead, if available, such as the local root server credentials.
     """
     arg_parser = PluginArgumentParser(
         description=description
@@ -251,7 +333,7 @@ def setup_plugin_argparse(plugin_args_required=False, description=None):
         "-p",
         "--password",
         help=(
-            "Specify the password, use --password=VALUE if it starts with `-`."
+            "Specify the password, --password=VALUE always works."
             " Without a value, other ways to get the password are tried,"
             " if available."
         ),

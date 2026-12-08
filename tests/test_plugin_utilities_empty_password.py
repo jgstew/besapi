@@ -179,8 +179,136 @@ def test_argument_error_written_to_default_log(plugin_location, monkeypatch):
     assert "ERROR:----- ERROR: invalid plugin arguments, exiting" in log_text
     assert "argument -u/--user: expected one argument" in log_text
     assert "(3 arguments)" in log_text
-    # the arguments may hold a password, never log them:
-    assert "secret" not in log_text
+
+
+@pytest.mark.parametrize(
+    "password, flags",
+    [
+        # each of these used to set another option from the password:
+        ("-rS3cretTail", {"rest_url": None}),
+        ("-usecret", {"user": "X"}),
+        ("-verysecret", {"verbose": 0}),
+        ("-cverysecret", {"console": False}),
+        ("--secret", {}),
+        ("-1234", {}),
+    ],
+)
+def test_dash_password_stays_attached_to_p(password, flags):
+    """Test that `-p <password starting with ->` keeps the whole password."""
+    parser = plugin_utilities.setup_plugin_argparse()
+    args, unknown = parser.parse_known_args(["-u", "X", "-p", password])
+
+    assert args.password == password
+    assert args.password_missing_value is False
+    assert unknown == []
+    for name, value in flags.items():
+        assert getattr(args, name) == value
+
+
+@pytest.mark.parametrize(
+    "after_p, expected",
+    [
+        (["-v"], {"verbose": 1}),
+        (["-vv"], {"verbose": 2}),
+        (["-vc"], {"verbose": 1, "console": True}),
+        (["-r", REST_URL], {"rest_url": REST_URL}),
+        ([f"--rest-url={REST_URL}"], {"rest_url": REST_URL}),
+        (["-besserver", REST_URL], {"besserver": REST_URL}),
+    ],
+)
+def test_empty_p_followed_by_options(after_p, expected):
+    """Test that options after an empty `-p` are still options, not a password."""
+    parser = plugin_utilities.setup_plugin_argparse()
+    args, unknown = parser.parse_known_args(["-u", "X", "-p"] + after_p)
+
+    assert args.password is None
+    assert args.password_missing_value is True
+    assert unknown == []
+    for name, value in expected.items():
+        assert getattr(args, name) == value
+
+
+def test_empty_p_followed_by_plugin_option():
+    """Test that an option a plugin adds itself also ends an empty `-p`."""
+    parser = plugin_utilities.setup_plugin_argparse()
+    parser.add_argument("-d", "--dry-run", action="store_true")
+    args, _unknown = parser.parse_known_args(["-u", "X", "-p", "-d"])
+
+    assert args.password is None
+    assert args.dry_run is True
+
+
+@pytest.mark.parametrize(
+    "argv, secret",
+    [
+        # parse_args() reports unknown args by value:
+        (["-u", "X", "-p", "-dashpw", "extra_secret"], "extra_secret"),
+        (["-u", "X", "--password=secret", "unexpected_value"], "unexpected_value"),
+    ],
+)
+def test_argument_error_redacts_values(plugin_location, capsys, argv, secret):
+    """Test that values quoted in argparse errors reach neither log nor stderr."""
+    parser = plugin_utilities.setup_plugin_argparse()
+
+    with pytest.raises(SystemExit) as exit_info:
+        parser.parse_args(argv)
+
+    assert exit_info.value.code == 2
+    log_text = plugin_location.read_text(encoding="utf-8")
+    assert "unrecognized arguments: ***" in log_text
+    for value in argv[1:]:
+        if value not in ("-p", "-u", "X"):
+            assert value not in log_text
+    assert secret not in capsys.readouterr().err
+
+
+def test_argument_error_redacts_attached_values(plugin_location):
+    """Test redaction of a value attached to a short option, like `-verysecret`.
+
+    Python 3.9 itself fails on this argv with that message. Newer versions
+    parse it, so there the same message is raised directly.
+    """
+    parser = plugin_utilities.setup_plugin_argparse()
+    try:
+        parser.parse_known_args(["-u", "X", "-verysecret"])
+    except SystemExit:
+        pass
+    else:
+        with pytest.raises(SystemExit):
+            parser.error("argument -v/--verbose: ignored explicit argument 'erysecret'")
+
+    log_text = plugin_location.read_text(encoding="utf-8")
+    assert "ignored explicit argument '***'" in log_text
+    assert "erysecret" not in log_text
+
+
+def test_argument_error_with_non_utf8_argument(plugin_location):
+    """Test that an argument that is not valid UTF-8 still logs and exits 2."""
+    parser = plugin_utilities.setup_plugin_argparse()
+
+    with pytest.raises(SystemExit) as exit_info:
+        # how POSIX decodes an invalid byte in argv (surrogateescape):
+        parser.parse_args(["-u", "X", "\udcff"])
+
+    assert exit_info.value.code == 2
+    assert "unrecognized arguments" in plugin_location.read_text(encoding="utf-8")
+
+
+def test_argument_error_when_log_path_fails(monkeypatch):
+    """Test that an error finding the log path does not hide exit code 2."""
+
+    def deleted_working_directory(*_args):
+        raise FileNotFoundError("working directory was deleted")
+
+    monkeypatch.setattr(
+        plugin_utilities, "_get_default_log_file_path", deleted_working_directory
+    )
+    parser = plugin_utilities.setup_plugin_argparse()
+
+    with pytest.raises(SystemExit) as exit_info:
+        parser.parse_known_args(["-u"])
+
+    assert exit_info.value.code == 2
 
 
 def test_argument_error_written_to_init_plugin_log(
