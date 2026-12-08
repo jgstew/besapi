@@ -186,12 +186,14 @@ class PluginArgumentParser(argparse.ArgumentParser):
     log_file_path = ""
     # option strings whose next argument is a password:
     password_option_strings = ("-p", "--password")
-    # argument values to redact from error messages, set by parse_known_args:
+    # set by parse_known_args: values to redact from errors, and arg count:
     _redact_values: Sequence[str] = ()
+    _arg_count = 0
 
     def parse_known_args(self, args=None, namespace=None):
         """Parse args after joining dash passwords, parse_args() uses this too."""
         args = list(sys.argv[1:] if args is None else args)
+        self._arg_count = len(args)
         args = self._join_dash_passwords(args)
         self._redact_values = self._get_redact_values(args)
         return super().parse_known_args(args, namespace)
@@ -269,7 +271,7 @@ class PluginArgumentParser(argparse.ArgumentParser):
             self.log_file_path,
             "ERROR",
             f"----- ERROR: invalid plugin arguments, exiting: {message} "
-            f"({len(sys.argv) - 1} arguments) ------",
+            f"({self._arg_count} arguments) ------",
         )
         super().error(message)
 
@@ -974,8 +976,8 @@ def init_plugin(
             wide default, so a plugin service can never hang forever.
     """
     parser = parser or setup_plugin_argparse()
-    # argument errors happen before logging is configured, log them here too:
-    if isinstance(parser, PluginArgumentParser):
+    # log argument errors there too, unless the plugin set the parser's own:
+    if isinstance(parser, PluginArgumentParser) and log_file_path:
         parser.log_file_path = log_file_path
     # allow unknown args to be parsed instead of throwing an error:
     args, _unknown = parser.parse_known_args()

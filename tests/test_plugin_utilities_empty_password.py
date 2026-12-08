@@ -327,6 +327,47 @@ def test_argument_error_written_to_init_plugin_log(
     assert not plugin_location.exists()
 
 
+def test_argument_error_counts_parsed_arguments(plugin_location, monkeypatch):
+    """Test that the logged count is of the arguments parsed, not of sys.argv."""
+    monkeypatch.setattr(sys, "argv", ["prog"])
+    parser = plugin_utilities.setup_plugin_argparse()
+
+    with pytest.raises(SystemExit):
+        parser.parse_args(["-v", "-c", "-u"])
+
+    assert "(3 arguments)" in plugin_location.read_text(encoding="utf-8")
+
+
+def test_init_plugin_keeps_parser_log_file_path(plugin_location, monkeypatch, tmp_path):
+    """Test that init_plugin() without log_file_path keeps the parser's own."""
+    parser_log = tmp_path / "parser.log"
+    parser = plugin_utilities.setup_plugin_argparse()
+    parser.log_file_path = str(parser_log)
+    monkeypatch.setattr(sys, "argv", ["prog", "-u"])
+
+    with pytest.raises(SystemExit):
+        with plugin_utilities.init_plugin(parser=parser):
+            pytest.fail("the plugin body must not run")
+
+    assert "expected one argument" in parser_log.read_text(encoding="utf-8")
+    assert not plugin_location.exists()
+
+
+def test_init_plugin_log_file_path_wins_over_parser(monkeypatch, tmp_path):
+    """Test that a log_file_path given to init_plugin() replaces the parser's."""
+    parser = plugin_utilities.setup_plugin_argparse()
+    parser.log_file_path = str(tmp_path / "parser.log")
+    init_log = tmp_path / "init.log"
+    monkeypatch.setattr(sys, "argv", ["prog", "-u"])
+
+    with pytest.raises(SystemExit):
+        with plugin_utilities.init_plugin(parser=parser, log_file_path=str(init_log)):
+            pytest.fail("the plugin body must not run")
+
+    assert "expected one argument" in init_log.read_text(encoding="utf-8")
+    assert not (tmp_path / "parser.log").exists()
+
+
 def test_argument_error_with_unwritable_log_still_exits(monkeypatch, tmp_path):
     """Test that a log file that cannot be written does not hide the exit code."""
     parser = plugin_utilities.setup_plugin_argparse()
