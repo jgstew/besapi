@@ -107,6 +107,26 @@ def test_empty_password_falls_back_to_root_server(
     assert root_server_pass == [True]
     assert FakeConnection.attempts == [("X", "root_server_pw", REST_URL)]
     assert "-p/--password was given without a value" in caplog.text
+    # the root server credentials may not exist, so they are never promised:
+    assert "trying other ways to get the password if available" in caplog.text
+
+
+def test_empty_password_without_root_server_creds(monkeypatch, caplog):
+    """Test that with no other way to get a password, no connection is made."""
+    FakeConnection.attempts = []
+    monkeypatch.setattr(besapi.besapi, "BESConnection", FakeConnection)
+    monkeypatch.setattr(plugin_utilities, "get_root_server_rest_pass", lambda: None)
+    # a plugin service has no terminal to prompt for the password:
+    monkeypatch.setattr(sys, "stdin", None)
+    parser = plugin_utilities.setup_plugin_argparse()
+    args, _unknown = parser.parse_known_args(["-u", "X", "-r", REST_URL, "-p", "-v"])
+
+    with caplog.at_level(logging.WARNING):
+        assert plugin_utilities.get_besapi_connection_args(args) is None
+
+    assert FakeConnection.attempts == []
+    assert "-p/--password was given without a value" in caplog.text
+    assert "there is no terminal to prompt for it" in caplog.text
 
 
 def test_no_password_arg_falls_back_without_warning(root_server_pass, caplog):

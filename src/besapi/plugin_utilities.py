@@ -214,7 +214,8 @@ def setup_plugin_argparse(plugin_args_required=False, description=None):
     `--password=%MOPASSWORD%`, not `-p %MOPASSWORD%`. With the `=` form an
     empty value stays attached to the option, and a password that starts with
     `-` is not mistaken for another option. A bare `-p` with no value is
-    accepted anyway, and falls back to the local root server credentials.
+    accepted anyway, and other ways to get the password are tried instead, if
+    available, such as the local root server credentials.
     """
     arg_parser = PluginArgumentParser(
         description=description
@@ -251,7 +252,8 @@ def setup_plugin_argparse(plugin_args_required=False, description=None):
         "--password",
         help=(
             "Specify the password, use --password=VALUE if it starts with `-`."
-            " Without a value, the local root server credentials are used."
+            " Without a value, other ways to get the password are tried,"
+            " if available."
         ),
         required=False,
         nargs="?",
@@ -732,8 +734,8 @@ def _get_password_arg(args: argparse.Namespace) -> Union[str, None]:
     if getattr(args, "password_missing_value", False):
         # given as `-p` with no value, or empty, likely an empty %MOPASSWORD%:
         logging.warning(
-            "-p/--password was given without a value,"
-            " using the local root server credentials instead."
+            "-p/--password was given without a value, trying other ways to get"
+            " the password if available, such as the local root server credentials."
         )
 
     return None
