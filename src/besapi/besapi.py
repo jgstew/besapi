@@ -33,7 +33,7 @@ import lxml.objectify
 import requests
 import urllib3.poolmanager
 
-__version__ = "4.4.10"
+__version__ = "4.4.11"
 
 besapi_logger = logging.getLogger("besapi")
 
