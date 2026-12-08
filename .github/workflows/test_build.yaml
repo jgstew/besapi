@@ -32,11 +32,15 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ubuntu-latest, windows-latest, windows-11-arm, macos-26-intel, macos-latest]
+        # macOS runners are slow to start, so only one macOS job runs:
+        # macos-26-intel with Python 3. macos-latest is left out.
+        os: [ubuntu-latest, windows-latest, windows-11-arm, macos-26-intel]
         # https://raw.githubusercontent.com/actions/python-versions/main/versions-manifest.json
         python-version: ["3.9", "3"]
         exclude:
           - os: windows-11-arm
+            python-version: "3.9"
+          - os: macos-26-intel
             python-version: "3.9"
           # ubuntu-latest is Ubuntu 26.04, which has no Python 3.9 build:
           - os: ubuntu-latest
