@@ -60,6 +60,10 @@ from typing import Any, Iterator, List, Sequence, Tuple, Union
 
 import besapi
 
+# besapi.plugin_utilities, never the root logger, so a program embedding
+# besapi can route these records and keep its own logging setup, see #29:
+logger = logging.getLogger(__name__)
+
 # the platform specific root server utilities module, or None if unavailable.
 # NOTE: these are conveniences for plugins running on a root server,
 # so a failure to import must never prevent the other connection methods:
@@ -77,7 +81,7 @@ try:
 
         PLATFORM_UTILITIES = besapi.plugin_utilities_linux
 except BaseException as import_error:  # pylint: disable=broad-exception-caught
-    logging.debug("platform specific plugin utilities unavailable: %s", import_error)
+    logger.debug("platform specific plugin utilities unavailable: %s", import_error)
 
 
 # marks a secret encrypted by protect_secret(), one prefix per platform module,
@@ -409,19 +413,19 @@ def plugin_session(plugin_version: str = "") -> Iterator[None]:
     Arguments:
         plugin_version: the plugin's own version, logged for troubleshooting.
     """
-    logging.log(SESSION_LOG_LEVEL, "----- Starting New Session ------")
-    logging.debug("invoke folder: %s", get_invoke_folder())
-    logging.debug("%s version: %s", get_invoke_file_name(), plugin_version)
-    logging.debug("BESAPI Module version: %s", besapi.besapi.__version__)
-    logging.debug("Python version: %s", platform.python_version())
+    logger.log(SESSION_LOG_LEVEL, "----- Starting New Session ------")
+    logger.debug("invoke folder: %s", get_invoke_folder())
+    logger.debug("%s version: %s", get_invoke_file_name(), plugin_version)
+    logger.debug("BESAPI Module version: %s", besapi.besapi.__version__)
+    logger.debug("Python version: %s", platform.python_version())
     try:
         yield
     except Exception:
         # NOTE: SystemExit and KeyboardInterrupt are not errors, not logged here
-        logging.exception("----- ERROR: uncaught exception in plugin ------")
+        logger.exception("----- ERROR: uncaught exception in plugin ------")
         raise
     finally:
-        logging.log(SESSION_LOG_LEVEL, "----- Ending Session ------")
+        logger.log(SESSION_LOG_LEVEL, "----- Ending Session ------")
 
 
 def resolve_plugin_path(path: str) -> Union[str, None]:
@@ -506,7 +510,7 @@ def get_plugin_config(
     config_path = _find_plugin_config(file_name)
     ruamel_yaml = _import_ruamel_yaml()
 
-    logging.info("loading config from: `%s`", config_path)
+    logger.info("loading config from: `%s`", config_path)
     with open(config_path, encoding="utf-8") as stream:
         config = ruamel_yaml.YAML(typ="safe", pure=True).load(stream)
 
@@ -579,7 +583,7 @@ def protect_plugin_config_secrets(
             protected_names.append(".".join(str(key) for key in key_path))
 
         if not protected_names:
-            logging.debug("no plaintext secrets encrypted in plugin config.")
+            logger.debug("no plaintext secrets encrypted in plugin config.")
             return []
 
         # write beside the original then swap, so a failure never truncates it:
@@ -595,10 +599,10 @@ def protect_plugin_config_secrets(
             if os.path.exists(temp_path):
                 os.remove(temp_path)
     except Exception as err:  # pylint: disable=broad-exception-caught
-        logging.warning("failed to encrypt secrets in plugin config: %s", err)
+        logger.warning("failed to encrypt secrets in plugin config: %s", err)
         return []
 
-    logging.info("encrypted plaintext %s in plugin config.", protected_names)
+    logger.info("encrypted plaintext %s in plugin config.", protected_names)
     return protected_names
 
 
@@ -613,10 +617,10 @@ def consume_trigger_file(path: str) -> bool:
     """
     trigger_path = resolve_plugin_path(path)
     if not trigger_path:
-        logging.info("trigger file `%s` does not exist.", path)
+        logger.info("trigger file `%s` does not exist.", path)
         return False
 
-    logging.info("trigger file found, removing: `%s`", trigger_path)
+    logger.info("trigger file found, removing: `%s`", trigger_path)
     os.remove(trigger_path)
     return True
 
@@ -643,7 +647,7 @@ def find_executable(
         if path and os.path.isfile(path) and os.access(path, os.X_OK):
             return path
 
-    logging.debug("executable `%s` not found, using default: %s", name, default)
+    logger.debug("executable `%s` not found, using default: %s", name, default)
     return default
 
 
@@ -661,20 +665,20 @@ def run_logged(
         check: raise subprocess.CalledProcessError on a non zero exit code.
         kwargs: passed to subprocess.run
     """
-    logging.debug("running: %s", cmd)
+    logger.debug("running: %s", cmd)
     result = subprocess.run(  # nosec B603
         cmd, capture_output=True, text=True, check=False, **kwargs
     )
 
     if result.stdout:
-        logging.debug("stdout: %s", result.stdout)
+        logger.debug("stdout: %s", result.stdout)
 
     stderr_level = logging.WARNING if result.returncode else logging.DEBUG
     if result.stderr:
-        logging.log(stderr_level, "stderr: %s", result.stderr)
+        logger.log(stderr_level, "stderr: %s", result.stderr)
 
     if result.returncode:
-        logging.warning("command exited with code %s: %s", result.returncode, cmd)
+        logger.warning("command exited with code %s: %s", result.returncode, cmd)
         if check:
             raise subprocess.CalledProcessError(
                 result.returncode, cmd, output=result.stdout, stderr=result.stderr
@@ -685,13 +689,13 @@ def run_logged(
 
 def get_besapi_connection_env_then_config():
     """Get connection to besapi using env vars first, then config file."""
-    logging.info("attempting connection to BigFix using ENV method.")
+    logger.info("attempting connection to BigFix using ENV method.")
     # try to get connection from env vars:
     bes_conn = besapi.besapi.get_bes_conn_using_env()
     if bes_conn:
         return bes_conn
 
-    logging.info("attempting connection to BigFix using config file method.")
+    logger.info("attempting connection to BigFix using config file method.")
     bes_conn = besapi.besapi.get_bes_conn_using_config_file()
     return bes_conn
 
@@ -715,22 +719,20 @@ def _try_platform_utility(
         Whatever the function returned, or None if it could not be used.
     """
     if not PLATFORM_UTILITIES:
-        logging.debug("no platform specific plugin utilities available.")
+        logger.debug("no platform specific plugin utilities available.")
         return None
 
     platform_function = getattr(PLATFORM_UTILITIES, function_name, None)
 
     if not platform_function:
-        logging.debug(
-            "`%s` not found in %s", function_name, PLATFORM_UTILITIES.__name__
-        )
+        logger.debug("`%s` not found in %s", function_name, PLATFORM_UTILITIES.__name__)
         return None
 
     try:
         return platform_function(*args)
     except BaseException as err:  # pylint: disable=broad-exception-caught
         # NOTE: intentionally broad, this must never prevent the other methods:
-        logging.log(failure_log_level, "`%s` failed, ignoring: %s", function_name, err)
+        logger.log(failure_log_level, "`%s` failed, ignoring: %s", function_name, err)
         return None
 
 
@@ -772,7 +774,7 @@ def protect_secret(plaintext: str) -> Union[str, None]:
     """
     # proves this is a root server, and that the keys are readable:
     if not get_root_server_rest_pass():
-        logging.debug("not a usable root server, cannot protect secret.")
+        logger.debug("not a usable root server, cannot protect secret.")
         return None
 
     # NOTE: this is a root server by now, so an error here is a real problem:
@@ -785,7 +787,7 @@ def protect_secret(plaintext: str) -> Union[str, None]:
 
     # never trust an encrypted value that cannot be decrypted back:
     if unprotect_secret(protected) != plaintext:
-        logging.warning("encrypted secret did not decrypt back, not using it.")
+        logger.warning("encrypted secret did not decrypt back, not using it.")
         return None
 
     return protected
@@ -817,7 +819,7 @@ def _get_password_arg(args: argparse.Namespace) -> Union[str, None]:
 
     if getattr(args, "password_missing_value", False):
         # given as `-p` with no value, or empty, likely an empty %MOPASSWORD%:
-        logging.warning(
+        logger.warning(
             "-p/--password was given without a value, trying other ways to get"
             " the password if available, such as the local root server credentials."
         )
@@ -842,16 +844,16 @@ def get_besapi_connection_args(
     if args.user and not password:
         # a plugin run as a service has no terminal, prompting would hang:
         if not (sys.stdin and sys.stdin.isatty()):
-            logging.error(
+            logger.error(
                 "Password was not provided and there is no terminal to prompt for it."
             )
             return None
-        logging.warning("Password was not provided, provide REST API password.")
+        logger.warning("Password was not provided, provide REST API password.")
         print("Password was not provided, provide REST API password:")
         password = getpass.getpass()
 
     if password:
-        logging.debug("REST API Password Length: %s", len(password))
+        logger.debug("REST API Password Length: %s", len(password))
 
     # process args, setup connection:
     rest_url = args.rest_url
@@ -872,7 +874,7 @@ def get_besapi_connection_args(
             ConnectionRefusedError,
             besapi.besapi.requests.exceptions.ConnectionError,
         ) as e:
-            logging.exception(
+            logger.exception(
                 "connection to `%s` failed, attempting `%s` instead",
                 rest_url,
                 args.besserver,
@@ -886,20 +888,20 @@ def get_besapi_connection_args(
             # handle case where args.besserver is None
             # AttributeError: 'NoneType' object has no attribute 'startswith'
             except AttributeError:
-                logging.exception("----- ERROR: BigFix Connection Failed ------")
-                logging.exception(
+                logger.exception("----- ERROR: BigFix Connection Failed ------")
+                logger.exception(
                     "attempts to connect to BigFix using rest_url and besserver both failed"
                 )
                 return None
             except BaseException as err:  # pylint: disable=broad-exception-caught
                 # always log error
-                logging.exception("ERROR: %s", err)
-                logging.exception(
+                logger.exception("ERROR: %s", err)
+                logger.exception(
                     "----- ERROR: BigFix Connection Failed! Unknown reason ------"
                 )
                 return None
     else:
-        logging.info(
+        logger.info(
             "No user arg provided, no password found. Cannot create connection."
         )
         return None
@@ -932,7 +934,7 @@ def get_besapi_connection(
         bes_conn = get_besapi_connection_args(args)
         if bes_conn:
             return bes_conn
-        logging.warning(
+        logger.warning(
             "connection using provided args failed, trying root server credentials."
         )
 
@@ -946,7 +948,7 @@ def get_besapi_connection(
     if user_provided:
         return None
 
-    logging.info("no user arg provided, attempting connection using env then config.")
+    logger.info("no user arg provided, attempting connection using env then config.")
     return get_besapi_connection_env_then_config()
 
 
@@ -957,6 +959,8 @@ def init_plugin(
     log_file_path: str = "",
     require_connection: bool = True,
     timeout=DEFAULT_PLUGIN_TIMEOUT,
+    *,
+    configure_logging: bool = True,
 ) -> Iterator[Tuple[argparse.Namespace, Union[besapi.besapi.BESConnection, None]]]:
     """Set up a plugin run: args, logging, session banners and connection.
 
@@ -974,6 +978,14 @@ def init_plugin(
             error and exit with code 1 instead of running the plugin body.
         timeout: request timeout for the connection, replacing the besapi
             wide default, so a plugin service can never hang forever.
+        configure_logging: if True, replace the root logger's handlers with
+            the plugin log file (and console), with basicConfig(force=True).
+            Pass False if the plugin configures logging itself.
+
+    NOTE: this is for a plugin script's entry point. To get a connection from
+    a program that has its own logging, use get_besapi_connection() or
+    get_besapi_connection_env_then_config(), which only log through the
+    `besapi.plugin_utilities` logger and never configure logging.
     """
     parser = parser or setup_plugin_argparse()
     # log argument errors there too, unless the plugin set the parser's own:
@@ -982,15 +994,16 @@ def init_plugin(
     # allow unknown args to be parsed instead of throwing an error:
     args, _unknown = parser.parse_known_args()
 
-    logging.basicConfig(
-        **get_plugin_logging_config(log_file_path, args.verbose, args.console)
-    )
+    if configure_logging:
+        logging.basicConfig(
+            **get_plugin_logging_config(log_file_path, args.verbose, args.console)
+        )
 
     with plugin_session(plugin_version):
         bes_conn = get_besapi_connection(args)
 
         if not bes_conn and require_connection:
-            logging.error("----- ERROR: BigFix connection failed, exiting ------")
+            logger.error("----- ERROR: BigFix connection failed, exiting ------")
             raise SystemExit(1)
 
         # NOTE: only for connections that support a default timeout (BESConnection)

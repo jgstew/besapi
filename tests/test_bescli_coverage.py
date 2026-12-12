@@ -408,10 +408,16 @@ def test_file_commands_unreadable_file(connected_cli, command):
 
 def test_debug_sets_logger_level(cli):
     """Test that debug mode switches the besapi logger level."""
-    cli.do_debug("1")
-    assert logging.getLogger("besapi").level == logging.DEBUG
-    cli.do_debug("")
-    assert logging.getLogger("besapi").level == logging.WARNING
+    besapi_logger = logging.getLogger("besapi")
+    level_before = besapi_logger.level
+    try:
+        cli.do_debug("1")
+        assert besapi_logger.level == logging.DEBUG
+        cli.do_debug("")
+        assert besapi_logger.level == logging.WARNING
+    finally:
+        # NOTE: don't leak WARNING to besapi.* loggers in later tests:
+        besapi_logger.setLevel(level_before)
 
 
 def test_parse_help_resources(connected_cli):

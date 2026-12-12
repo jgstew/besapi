@@ -138,7 +138,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, TextIO, Tuple, 
 import besapi
 import besapi.plugin_utilities
 
-__version__ = "0.2.43"
+__version__ = "0.2.44"
 
 COMPAT_FILE_NAME = "bigfix_root_server_upgrade_win_compat.yaml"
 
@@ -9275,10 +9275,10 @@ class QuietConnectionErrors(logging.Filter):
     """
 
     def filter(self, record: logging.LogRecord) -> bool:
-        if (
+        from_plugin_utilities = record.name == "besapi.plugin_utilities" or (
             record.pathname.replace("\\", "/").endswith("besapi/plugin_utilities.py")
-            and record.levelno >= logging.ERROR
-        ):
+        )
+        if from_plugin_utilities and record.levelno >= logging.ERROR:
             if record.exc_info and record.exc_info[1] is not None:
                 record.msg = f"{record.getMessage()} ({record.exc_info[1]})"
                 record.args = None
@@ -9287,6 +9287,16 @@ class QuietConnectionErrors(logging.Filter):
             record.levelno = logging.WARNING
             record.levelname = "WARNING"
         return True
+
+
+def install_quiet_connection_errors() -> None:
+    """Quiet besapi's connection failures, see QuietConnectionErrors.
+
+    NOTE: on besapi.plugin_utilities' own logger, which it logs through since
+    besapi 4.4.13: a filter on the root logger never sees records that only
+    propagate to root's handlers from a named logger.
+    """
+    logging.getLogger("besapi.plugin_utilities").addFilter(QuietConnectionErrors())
 
 
 def make_connection_safe() -> None:
@@ -10132,7 +10142,7 @@ def main():
 
 def _main(parser, args, host):
     # the root server can be down during an upgrade, so no connection tracebacks:
-    logging.getLogger().addFilter(QuietConnectionErrors())
+    install_quiet_connection_errors()
     make_connection_safe()
     if args.walkthrough and not args.share_session:
         with besapi.plugin_utilities.init_plugin(
