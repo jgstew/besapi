@@ -654,6 +654,8 @@ def _read_config_value(configparser_instance, key, config_files):
 
     A value with a bare `%`, like a password, fails interpolation: it is
     read raw instead, with a warning naming the key, never the value, #28.
+    Raw means all of it: in `a%%b%c` the `%%` stays `%%`. A reference to a
+    missing key, `%(nope)s`, is read as written too.
     """
     try:
         return configparser_instance.get("besapi", key)
@@ -1536,8 +1538,9 @@ class BESConnection:
         This avoids writing a temporary .bes file for generated content.
 
         Returns:
-            The RESTResult, or None if the BES XML is not valid or the
-            server did not import it (any status but 2xx, logged as an error).
+            The RESTResult, or None if the BES XML is not valid. A failed
+            import (any status but 2xx) is logged as an error: check
+            result.request.status_code.
         """
         if isinstance(bes_xml, str):
             bes_xml = bes_xml.encode("utf-8")
@@ -1561,7 +1564,6 @@ class BESConnection:
                 status_code,
                 result.text,
             )
-            return None
         return result
 
     def create_site_from_file(self, bes_file_path, site_type="custom"):
