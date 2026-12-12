@@ -33,7 +33,7 @@ import lxml.objectify
 import requests
 import urllib3.poolmanager
 
-__version__ = "4.4.12"
+__version__ = "4.4.13"
 
 besapi_logger = logging.getLogger("besapi")
 
@@ -84,6 +84,27 @@ def _json_safe_relevance(relevance):
     except ValueError:
         return relevance
     return f"({relevance})"
+
+
+def quote_site_path(site_path):
+    """Get a site path with its site name URL encoded, for a REST API URL.
+
+    A site path is `<type>/<name>`, like `custom/Public/Mac`, or `master`.
+    The `/` after the type separates path segments, but a `/`, `%`, `?` or
+    `#` in the name must be encoded, or the server answers 404, see #31:
+    `custom/Public/Mac` gives `custom/Public%2FMac`.
+
+    An already encoded name, like `custom/Public%2FMac` or the server's own
+    `Resource` form `custom/Public%2fMac`, is decoded first, so it is never
+    encoded twice. So a name that really contains `%` followed by two hex
+    digits can't be given as is: give it encoded, like `custom/50%2525`.
+    """
+    site_type, separator, site_name = str(site_path).partition("/")
+    if not separator:
+        # `master` has no name part
+        return site_path
+    site_name = urllib.parse.quote(urllib.parse.unquote(site_name), safe="")
+    return f"{site_type}/{site_name}"
 
 
 def _relevance_text(relevance):
@@ -514,11 +535,11 @@ def action_xml_from_bes_file(file_path, targets="<AllComputers>", action_id=None
     bes_item = bes_items[0]
     bes_type = str(bes_item.tag)
 
-    logging.debug("BES Type: %s", bes_type)
+    besapi_logger.debug("BES Type: %s", bes_type)
 
     title = bes_item.findtext("Title")
 
-    logging.debug("Title: %s", title)
+    besapi_logger.debug("Title: %s", title)
 
     # the element holding ActionScript, SuccessCriteria and Settings:
     if bes_type == "SingleAction":
@@ -545,8 +566,8 @@ def action_xml_from_bes_file(file_path, targets="<AllComputers>", action_id=None
     mime_type_key = mime_type.lower()
     actionscript = actionscript_elem.text or ""
 
-    logging.debug("ActionScript MIMEType: %s", mime_type)
-    logging.debug("ActionScript: %s", actionscript)
+    besapi_logger.debug("ActionScript MIMEType: %s", mime_type)
+    besapi_logger.debug("ActionScript: %s", actionscript)
 
     # script types are application/*, for example text/x-uri opens a URL:
     if not mime_type_key.startswith("application/"):
@@ -575,15 +596,15 @@ def action_xml_from_bes_file(file_path, targets="<AllComputers>", action_id=None
 
         custom_relevance_xml = f"<![CDATA[{cdata_escape(custom_relevance)}]]>"
 
-    logging.debug("success_criteria: %s", success_criteria)
+    besapi_logger.debug("success_criteria: %s", success_criteria)
 
     relevance_clauses = bes_item.xpath("Relevance/text()")
 
-    logging.debug("Relevances: %s", relevance_clauses)
+    besapi_logger.debug("Relevances: %s", relevance_clauses)
 
     relevance_clauses_combined = get_action_combined_relevance(relevance_clauses)
 
-    logging.debug("Relevance Combined: %s", relevance_clauses_combined)
+    besapi_logger.debug("Relevance Combined: %s", relevance_clauses_combined)
 
     # get settings if found
     settings_xml_string = ""
@@ -609,7 +630,7 @@ def action_xml_from_bes_file(file_path, targets="<AllComputers>", action_id=None
 </BES>
 """
 
-    logging.debug("Action XML:\n%s", action_xml)
+    besapi_logger.debug("Action XML:\n%s", action_xml)
 
     return action_xml
 
@@ -628,6 +649,28 @@ def get_bes_conn_using_env():
     return None
 
 
+def _read_config_value(configparser_instance, key, config_files):
+    """Get a value of the `besapi` section, or None if it is missing.
+
+    A value with a bare `%`, like a password, fails interpolation: it is
+    read raw instead, with a warning naming the key, never the value, #28.
+    Raw means all of it: in `a%%b%c` the `%%` stays `%%`. A reference to a
+    missing key, `%(nope)s`, is read as written too.
+    """
+    try:
+        return configparser_instance.get("besapi", key)
+    except (configparser.NoSectionError, configparser.NoOptionError):
+        return None
+    except configparser.InterpolationError:
+        besapi_logger.warning(
+            "config value %s in %s is not valid interpolation syntax, "
+            "using it as written. Escape `%%` as `%%%%` to avoid this.",
+            key,
+            config_files,
+        )
+        return configparser_instance.get("besapi", key, raw=True)
+
+
 def get_bes_conn_using_config_file(conf_file=None):
     """
     Read connection values from config file.
@@ -644,29 +687,34 @@ def get_bes_conn_using_config_file(conf_file=None):
     if conf_file:
         config_paths = [conf_file]
 
+    # NOTE: interpolation stays on, so `%%` and `%(...)s` work as before,
+    # but a value that fails to interpolate is read raw, see _read_config_value
     configparser_instance = configparser.ConfigParser()
 
     found_config_files = configparser_instance.read(config_paths)
 
-    if found_config_files and configparser_instance:
-        print("Attempting BESAPI Connection using config file:", found_config_files)
-        try:
-            BES_ROOT_SERVER = configparser_instance.get("besapi", "BES_ROOT_SERVER")
-        except BaseException:  # pylint: disable=broad-except
-            BES_ROOT_SERVER = None
+    if found_config_files:
+        besapi_logger.info(
+            "Attempting BESAPI Connection using config file: %s", found_config_files
+        )
+        values = {
+            key: _read_config_value(configparser_instance, key, found_config_files)
+            for key in ("BES_ROOT_SERVER", "BES_USER_NAME", "BES_PASSWORD")
+        }
 
-        try:
-            BES_USER_NAME = configparser_instance.get("besapi", "BES_USER_NAME")
-        except BaseException:  # pylint: disable=broad-except
-            BES_USER_NAME = None
+        if all(values.values()):
+            return BESConnection(
+                values["BES_USER_NAME"],
+                values["BES_PASSWORD"],
+                values["BES_ROOT_SERVER"],
+            )
 
-        try:
-            BES_PASSWORD = configparser_instance.get("besapi", "BES_PASSWORD")
-        except BaseException:  # pylint: disable=broad-except
-            BES_PASSWORD = None
-
-        if BES_ROOT_SERVER and BES_USER_NAME and BES_PASSWORD:
-            return BESConnection(BES_USER_NAME, BES_PASSWORD, BES_ROOT_SERVER)
+        # names only, never values:
+        besapi_logger.debug(
+            "config file %s is missing: %s",
+            found_config_files,
+            [key for key, value in values.items() if not value],
+        )
 
     return None
 
@@ -677,7 +725,7 @@ def get_bes_conn_interactive(
     """Get BESConnection using interactive prompts."""
 
     if not (force_prompt or sys.__stdin__.isatty()):
-        logging.error("No TTY available for interactive login!")
+        besapi_logger.error("No TTY available for interactive login!")
         return None
 
     print(
@@ -723,21 +771,21 @@ def get_bes_conn_interactive(
         return BESConnection(user, password, root_server)
     except requests.exceptions.HTTPError as err:
         print("Bad Username or Bad Password, Try again!")
-        logging.debug(err)
+        besapi_logger.debug(err)
         print("    BES_ROOT_SERVER: ", root_server)
         return get_bes_conn_interactive(
             user=None, password=None, root_server=root_server, force_prompt=force_prompt
         )
     except requests.exceptions.ConnectionError as err:
         print("Bad Root Server Specified, Try again!")
-        logging.debug("Connection Error: %s", err)
+        besapi_logger.debug("Connection Error: %s", err)
         print("      BES_USER_NAME: ", user)
         print("BES_PASSWORD length: ", len(password))
         return get_bes_conn_interactive(
             user=user, password=password, root_server=None, force_prompt=force_prompt
         )
     except Exception as e:  # pylint: disable=broad-except
-        logging.error("Error occurred while establishing BESConnection: %s", e)
+        besapi_logger.error("Error occurred while establishing BESConnection: %s", e)
         return None
 
 
@@ -1420,7 +1468,7 @@ class BESConnection:
         site_prefixes = ["external/", "custom/", "operator/", "master"]
 
         for prefix in site_prefixes:
-            if prefix in site_path:
+            if site_path.startswith(prefix):
                 if prefix == "master" and prefix != site_path:
                     # Invalid: This error should be raised regardless
                     raise ValueError(
@@ -1431,7 +1479,7 @@ class BESConnection:
                     return site_path
 
                 # check site exists first
-                site_result = self.get(f"site/{site_path}")
+                site_result = self.get(f"site/{quote_site_path(site_path)}")
                 if site_result.request.status_code != 200:
                     besapi_logger.info("Site `%s` does not exist", site_path)
                     if not raise_error:
@@ -1490,7 +1538,9 @@ class BESConnection:
         This avoids writing a temporary .bes file for generated content.
 
         Returns:
-            The RESTResult, or None if the BES XML is not valid.
+            The RESTResult, or None if the BES XML is not valid. A failed
+            import (any status but 2xx) is logged as an error: check
+            result.request.status_code.
         """
         if isinstance(bes_xml, str):
             bes_xml = bes_xml.encode("utf-8")
@@ -1505,7 +1555,16 @@ class BESConnection:
             return None
 
         # https://developer.bigfix.com/rest-api/api/import.html
-        return self.post(f"import/{site_path}", bes_xml)
+        result = self.post(f"import/{quote_site_path(site_path)}", bes_xml)
+        status_code = result.request.status_code
+        if not 200 <= status_code < 300:
+            besapi_logger.error(
+                "Import to %s failed with HTTP %s: %s",
+                site_path,
+                status_code,
+                result.text,
+            )
+        return result
 
     def create_site_from_file(self, bes_file_path, site_type="custom"):
         """Create new site."""
@@ -1618,7 +1677,7 @@ class BESConnection:
         """Get computer group resource URI."""
 
         site_path = self.get_current_site_path(site_path)
-        result_groups = self.get(f"computergroups/{site_path}")
+        result_groups = self.get(f"computergroups/{quote_site_path(site_path)}")
 
         for group in result_groups.besobj.ComputerGroup:
             if group_name == str(group.Name):
@@ -1644,7 +1703,8 @@ class BESConnection:
         # print(lxml.etree.tostring(xml_parsed))
 
         create_group_result = self.post(
-            f"computergroups/{site_path}", lxml.etree.tostring(xml_parsed)
+            f"computergroups/{quote_site_path(site_path)}",
+            lxml.etree.tostring(xml_parsed),
         )
 
         besapi_logger.debug("group creation result:\n%s", create_group_result)
@@ -1725,7 +1785,7 @@ class BESConnection:
 
         # Example Header::  Content-Disposition: attachment; filename="file.xml"
         headers = {"Content-Disposition": f'attachment; filename="{file_name}"'}
-        logging.warning(
+        besapi_logger.warning(
             "Uploading `%s` to BigFix Server, this could take a while.", file_name
         )
         with open(file_path, "rb") as f:
@@ -1902,7 +1962,7 @@ class BESConnection:
         if verbose:
             print("export_site_contents()")
         # Iterate Over All Site Content
-        content = self.get("site/" + site_path + "/content")
+        content = self.get(f"site/{quote_site_path(site_path)}/content")
         if verbose:
             print(content)
         if content.request.status_code == 200:

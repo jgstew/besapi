@@ -34,11 +34,25 @@ References:
 """
 
 import logging
+import urllib.parse
 
 import besapi.plugin_utilities
 
-__version__ = "1.2.0"
+__version__ = "1.2.1"
 bes_conn = None
+
+
+def site_url_path(site_path):
+    """Get a site path with its name URL encoded: a `/` in a site name must
+    be `%2F` in a REST URL, or the server answers 404.
+
+    Like
+    besapi.besapi.quote_site_path() in besapi 4.4.13 and later.
+    """
+    site_type, separator, site_name = site_path.partition("/")
+    if not separator:
+        return site_path
+    return f"{site_type}/{urllib.parse.quote(site_name, safe='')}"
 
 
 def baseline_sync(baseline_id, site_path):
@@ -46,12 +60,12 @@ def baseline_sync(baseline_id, site_path):
     logging.info("Syncing baseline: %s/%s", site_path, baseline_id)
 
     # get baseline sync xml:
-    results = bes_conn.get(f"baseline/{site_path}/{baseline_id}/sync")
+    results = bes_conn.get(f"baseline/{site_url_path(site_path)}/{baseline_id}/sync")
 
     baseline_xml_sync = results.text
 
     results = bes_conn.put(
-        f"baseline/{site_path}/{baseline_id}", data=baseline_xml_sync
+        f"baseline/{site_url_path(site_path)}/{baseline_id}", data=baseline_xml_sync
     )
 
     logging.debug("Sync results: %s", results.text)
@@ -65,7 +79,7 @@ def process_baseline(baseline_id, site_path):
     logging.info("Processing baseline: %s/%s", site_path, baseline_id)
 
     # get baseline xml:
-    results = bes_conn.get(f"baseline/{site_path}/{baseline_id}")
+    results = bes_conn.get(f"baseline/{site_url_path(site_path)}/{baseline_id}")
 
     baseline_xml = results.text
 
@@ -81,9 +95,9 @@ def process_site(site_path):
     """Process a single site to find baselines to check."""
     logging.info("Processing site: %s", site_path)
 
-    # get site name from end of path:
+    # get site name, everything after the site type, it can contain `/`:
     # if site_path does not have / then use site_path as site_name
-    site_name = site_path.split("/")[-1]
+    site_name = site_path.partition("/")[2] or site_path
 
     # get baselines in site:
     session_relevance = f"""ids of fixlets whose(baseline flag of it) of bes custom sites whose(name of it = "{site_name}")"""
