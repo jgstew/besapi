@@ -35,8 +35,14 @@ def created(monkeypatch):
 
 
 def conf_with_password(tmp_path, password):
-    """Write a complete config file with this password."""
-    path = tmp_path / "besapi.conf"
+    """Write a complete config file with this password.
+
+    NOTE: a backslash in the folder, as in every Windows path, so a log
+    message showing the path as a list repr (doubled backslashes) is caught.
+    """
+    folder = tmp_path / "back\\slash"
+    folder.mkdir()
+    path = folder / "besapi.conf"
     path.write_text(
         "[besapi]\n"
         f"BES_ROOT_SERVER = {SERVER}\n"
