@@ -21,7 +21,8 @@ import besapi  # noqa: E402
 import besapi.plugin_utilities  # noqa: E402
 
 ROOT_LOG_CALL = re.compile(
-    r"\blogging\.(debug|info|warning|warn|error|exception|critical|fatal|log)\("
+    r"\blogging\.(root\.|getLogger\(\)\.)?"
+    r"(debug|info|warning|warn|error|exception|critical|fatal|log)\("
 )
 
 

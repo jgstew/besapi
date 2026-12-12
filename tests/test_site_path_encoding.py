@@ -75,13 +75,15 @@ def test_import_bes_xml_to_site_encodes_name(offline_login):
 
 
 def test_import_bes_xml_to_site_reports_failure(offline_login, caplog):
-    """Test that a failed import is an error and None, not a result."""
+    """Test that a failed import is logged as an error, result unchanged."""
     conn = make_conn()
     conn.session.routes = {
         f"{API}/import/custom/Nope": ("Requested resource does not exist.", 404)
     }
 
-    assert conn.import_bes_xml_to_site(task_xml("Missing"), "custom/Nope") is None
+    result = conn.import_bes_xml_to_site(task_xml("Missing"), "custom/Nope")
+
+    assert result.request.status_code == 404
     assert any(
         record.levelname == "ERROR" and "404" in record.getMessage()
         for record in caplog.records
