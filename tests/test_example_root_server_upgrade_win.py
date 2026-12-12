@@ -6533,6 +6533,27 @@ def test_connection_errors_logged_without_traceback(upgrade):
     assert other.levelno == logging.ERROR and other.exc_info is not None
 
 
+def test_quiet_connection_errors_applies_to_named_logger(upgrade, caplog):
+    """Test that besapi.plugin_utilities' connection errors, logged through
+    its own named logger (issue #29), are quieted to a one line warning.
+    """
+    logger = logging.getLogger("besapi.plugin_utilities")
+    filters_before = logger.filters[:]
+    try:
+        upgrade.install_quiet_connection_errors()
+        try:
+            raise ConnectionError("root server down")
+        except ConnectionError:
+            with caplog.at_level(logging.DEBUG, logger="besapi"):
+                logger.exception("----- ERROR: BigFix Connection Failed ------")
+    finally:
+        logger.filters = filters_before
+
+    record = caplog.records[-1]
+    assert record.levelno == logging.WARNING and record.exc_info is None
+    assert "root server down" in record.getMessage()
+
+
 def test_rest_connection_retries_until_root_is_back(upgrade):
     """Test with no connection, REST is tried again, no more than every so often,
     and kept once it works.
