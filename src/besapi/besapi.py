@@ -692,13 +692,15 @@ def get_bes_conn_using_config_file(conf_file=None):
     configparser_instance = configparser.ConfigParser()
 
     found_config_files = configparser_instance.read(config_paths)
+    # NOTE: joined, not the list repr, which doubles Windows backslashes:
+    config_files_text = ", ".join(found_config_files)
 
     if found_config_files:
         besapi_logger.info(
-            "Attempting BESAPI Connection using config file: %s", found_config_files
+            "Attempting BESAPI Connection using config file: %s", config_files_text
         )
         values = {
-            key: _read_config_value(configparser_instance, key, found_config_files)
+            key: _read_config_value(configparser_instance, key, config_files_text)
             for key in ("BES_ROOT_SERVER", "BES_USER_NAME", "BES_PASSWORD")
         }
 
@@ -712,8 +714,8 @@ def get_bes_conn_using_config_file(conf_file=None):
         # names only, never values:
         besapi_logger.debug(
             "config file %s is missing: %s",
-            found_config_files,
-            [key for key, value in values.items() if not value],
+            config_files_text,
+            ", ".join(key for key, value in values.items() if not value),
         )
 
     return None
