@@ -40,8 +40,9 @@ def conf_with_password(tmp_path, password):
     NOTE: a backslash in the folder, as in every Windows path, so a log
     message showing the path as a list repr (doubled backslashes) is caught.
     """
+    # one folder on POSIX, two on Windows, where the path has them anyway:
     folder = tmp_path / "back\\slash"
-    folder.mkdir()
+    folder.mkdir(parents=True)
     path = folder / "besapi.conf"
     path.write_text(
         "[besapi]\n"
