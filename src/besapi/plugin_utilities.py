@@ -602,7 +602,10 @@ def protect_plugin_config_secrets(
         logger.warning("failed to encrypt secrets in plugin config: %s", err)
         return []
 
-    logger.info("encrypted plaintext %s in plugin config.", protected_names)
+    # a count, never the key names: callers get those as the return value
+    logger.info(
+        "Encrypted %d secret value(s) in %s.", len(protected_names), config_path
+    )
     return protected_names
 
 

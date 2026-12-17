@@ -289,6 +289,25 @@ def test_protect_plugin_config_secrets(
     assert config["mqtt"]["password"] == "plaintextpw"
 
 
+def test_protect_plugin_config_secrets_logs_count_only(
+    root_server, tmp_path, caplog
+):  # pylint: disable=unused-argument
+    """Test that the log says how many secrets were encrypted and in which
+    file, but never which keys.
+    """
+    config_path = write_config(tmp_path)
+
+    with caplog.at_level(logging.INFO, logger="besapi"):
+        plugin_utilities.protect_plugin_config_secrets(
+            [("mqtt", "password")], config_path
+        )
+
+    assert "Encrypted 1 secret value(s) in" in caplog.text
+    assert config_path in caplog.text
+    assert "mqtt" not in caplog.text and "password" not in caplog.text
+    assert "plaintextpw" not in caplog.text
+
+
 def test_protect_plugin_config_secrets_already_protected(
     root_server, tmp_path
 ):  # pylint: disable=unused-argument
