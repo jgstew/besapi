@@ -4,10 +4,11 @@
 While it exists, tag_and_release.yaml must put it at the top of each release's
 notes, above the changelog. Once every change in it has shipped and the file
 is deleted, delete test_notice_file_exists and test_notice_names_each_change
-with it; the workflow test then passes on its own.
+with it; the workflow tests then pass, or skip, on their own.
 """
 
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -20,12 +21,32 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 NOTICE_REL = ".github/release-notice.md"
 NOTICE = os.path.join(ROOT, *NOTICE_REL.split("/"))
 WORKFLOW = os.path.join(ROOT, ".github", "workflows", "tag_and_release.yaml")
+# a local clone needs all four, in this order, after the rename
+CLONE_COMMANDS = [
+    "git branch -m master main",
+    "git fetch origin",
+    "git branch -u origin/main main",
+    "git remote set-head origin -a",
+]
 
 
 def read_text(path):
     """Read a repo file as UTF-8."""
     with open(path, encoding="utf-8") as handle:
         return handle.read()
+
+
+def plain(text):
+    """Drop Markdown emphasis and code marks, so wording is what's compared."""
+    return text.replace("*", "").replace("`", "")
+
+
+def normalize_if(expression):
+    """Write an `if:` expression one way: no ${{ }}, spaces or quotes."""
+    expression = expression.strip()
+    if expression.startswith("${{") and expression.endswith("}}"):
+        expression = expression[3:-2]
+    return re.sub(r"\s+|'", "", expression)
 
 
 def release_steps():
@@ -52,16 +73,18 @@ def test_notice_file_exists():
 
 def test_notice_names_each_change():
     """Each upcoming change from #48 is named, with what users need to do."""
-    notice = read_text(NOTICE)
-    # minimum Python 3.11, and the RHEL 9 way to get it
+    notice = plain(read_text(NOTICE))
+    # minimum Python 3.11, and the RHEL 9 way to get and use it
     assert "Python 3.11" in notice
     assert "RHEL 9" in notice
-    assert "python3.11" in notice
+    assert "python3.11 -m pip install besapi" in notice
     # default branch rename, and how to update a local clone
     assert "master" in notice and "main" in notice
-    assert "git branch -m master main" in notice
-    assert "git branch -u origin/main main" in notice
-    assert "git remote set-head origin -a" in notice
+    lines = [line.strip() for line in notice.splitlines()]
+    start = lines.index(CLONE_COMMANDS[0])
+    assert lines[start : start + len(CLONE_COMMANDS)] == CLONE_COMMANDS
+    # git doesn't follow the web redirect: installs pinned to @master break
+    assert "git+https://github.com/jgstew/besapi@master" in notice
     # both are tracked in #46
     assert "#46" in notice
 
@@ -80,8 +103,12 @@ def test_workflow_adds_notice_after_release_is_created():
     assert index > create, "the notice must be added after the release exists"
     step = steps[index]
     # only on a run that made a release, and only while the file exists
-    assert "steps.tagged.outputs.tagged == 1" in step["if"]
-    assert f"hashFiles('{NOTICE_REL}')" in step["if"]
+    condition = normalize_if(step["if"])
+    assert "steps.tagged.outputs.tagged==1" in condition
+    assert f"hashFiles({NOTICE_REL})" in condition
+    # best effort: a failed edit must not stop the PyPI upload after it,
+    # since the tag already exists and a re-run would not release again
+    assert step.get("continue-on-error") is True
     # expressions reach the script through env, never inline in run
     assert "${{" not in step["run"]
 
@@ -89,6 +116,8 @@ def test_workflow_adds_notice_after_release_is_created():
 @pytest.mark.skipif(sys.platform == "win32", reason="runs the step with bash")
 def test_notice_step_puts_notice_above_changelog(tmp_path):
     """Run the step's script against a fake gh: notice first, changelog kept."""
+    if not os.path.isfile(NOTICE):
+        pytest.skip("no notice: the workflow skips this step")
     step = release_steps()[notice_step_index(release_steps())]
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()

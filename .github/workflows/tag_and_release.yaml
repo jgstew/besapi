@@ -100,8 +100,11 @@ jobs:
       # .github/release-notice.md announces upcoming breaking changes (#48).
       # While it exists, it goes at the top of every release's notes, above
       # the changelog the step before wrote. Delete it once nothing is pending.
+      # Best effort: the tag and release exist by now, so a failed edit must
+      # not stop the steps after it (fix the notes with `gh release edit`).
       - name: Put the release notice at the top of the release notes
         if: steps.tagged.outputs.tagged == 1 && hashFiles('.github/release-notice.md') != ''
+        continue-on-error: true
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
