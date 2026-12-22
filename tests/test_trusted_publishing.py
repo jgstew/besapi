@@ -20,6 +20,14 @@ PYPI_ACTION = "pypa/gh-action-pypi-publish"
 SHA_PIN = re.compile(r"^[^@]+@[0-9a-f]{40}$")
 
 
+def normalize_if(expression):
+    """Write an `if:` expression one way: no ${{ }}, spaces or quotes."""
+    expression = expression.strip()
+    if expression.startswith("${{") and expression.endswith("}}"):
+        expression = expression[3:-2]
+    return re.sub(r"\s+|'", "", expression)
+
+
 def workflow_text():
     """Return the workflow file as text."""
     with open(WORKFLOW, encoding="utf-8") as handle:
@@ -53,7 +61,9 @@ def test_no_pypi_token():
     _, job = publish_job()
     for step in job["steps"]:
         if step.get("uses", "").startswith(PYPI_ACTION + "@"):
-            assert "password" not in (step.get("with") or {})
+            # no password, and no other index or folder: the defaults
+            # upload dist/ to pypi.org
+            assert not step.get("with")
 
 
 def test_workflow_default_is_read_only():
@@ -65,6 +75,20 @@ def test_every_job_lists_its_permissions():
     """No job falls back to the repository's default token permissions."""
     for name, job in workflow()["jobs"].items():
         assert "permissions" in job, f"job {name} has no permissions block"
+
+
+def test_release_job_permissions():
+    """The release job gets exactly the scopes its steps use."""
+    name, _ = publish_job()
+    release = workflow()["jobs"][workflow()["jobs"][name]["needs"]]
+    assert release["permissions"] == {
+        # push the tag, create the release, add the release notice
+        "contents": "write",
+        # lewagon/wait-on-check-action lists the commit's check runs
+        "checks": "read",
+        # action-automatic-releases lists each commit's pull requests
+        "pull-requests": "read",
+    }
 
 
 def test_only_publish_job_gets_id_token():
@@ -102,7 +126,7 @@ def test_publish_job_uploads_what_release_job_built():
     assert len(needs) == 1
     release = jobs[needs[0]]
     # only when the release job made a new tag and release
-    assert job["if"] == f"needs.{needs[0]}.outputs.tagged == '1'"
+    assert normalize_if(job["if"]) == f"needs.{needs[0]}.outputs.tagged==1"
     assert release["outputs"]["tagged"] == "${{ steps.tagged.outputs.tagged }}"
     # no checkout, no build: it downloads the release job's dist/ artifact
     assert not any(u.startswith("actions/checkout@") for u in uses(job))

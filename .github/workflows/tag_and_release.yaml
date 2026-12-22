@@ -24,6 +24,8 @@ jobs:
       contents: write
       # lewagon/wait-on-check-action lists the commit's check runs
       checks: read
+      # action-automatic-releases lists each commit's pull requests
+      pull-requests: read
     outputs:
       tagged: ${{ steps.tagged.outputs.tagged }}
     steps:
