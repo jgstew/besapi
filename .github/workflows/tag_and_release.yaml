@@ -10,11 +10,22 @@ on:
       - "src/besapi/besapi.py"
       - ".github/workflows/tag_and_release.yaml"
 
+# read-only by default; each job lists only the scopes it needs
+permissions:
+  contents: read
+
 jobs:
   release_new_tag:
     if: github.repository == 'jgstew/besapi'
     name: Tag and Release
     runs-on: ubuntu-latest
+    permissions:
+      # push the tag, create the GitHub release, add the release notice
+      contents: write
+      # lewagon/wait-on-check-action lists the commit's check runs
+      checks: read
+    outputs:
+      tagged: ${{ steps.tagged.outputs.tagged }}
     steps:
       - name: Checkout source code
         uses: actions/checkout@v7
@@ -121,8 +132,36 @@ jobs:
           gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
             --notes-file "$RUNNER_TEMP/release-notes.md"
 
-      - name: Publish distribution to PyPI
+      # hand the built files to the publish job, which runs no build code
+      - name: Upload distribution for PyPI
         if: steps.tagged.outputs.tagged == 1
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          password: ${{ secrets.PYPI_API_TOKEN }}
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  # Trusted Publishing (OIDC): the PyPI trusted publisher names this repo,
+  # tag_and_release.yaml and the `pypi` environment. No API token is stored.
+  publish:
+    name: Publish to PyPI
+    needs: release_new_tag
+    if: needs.release_new_tag.outputs.tagged == '1'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/besapi/
+    permissions:
+      # mint the short-lived OIDC token PyPI exchanges for an upload token
+      id-token: write
+    steps:
+      - name: Download distribution
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+
+      # also uploads PEP 740 attestations, made under Trusted Publishing
+      - name: Publish distribution to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
