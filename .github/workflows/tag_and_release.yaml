@@ -97,6 +97,27 @@ jobs:
           files: |
             ${{ steps.getwheelfile.outputs.wheelfile }}
 
+      # .github/release-notice.md announces upcoming breaking changes (#48).
+      # While it exists, it goes at the top of every release's notes, above
+      # the changelog the step before wrote. Delete it once nothing is pending.
+      - name: Put the release notice at the top of the release notes
+        if: steps.tagged.outputs.tagged == 1 && hashFiles('.github/release-notice.md') != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: v${{ steps.getversion.outputs.version }}
+        run: |
+          set -euo pipefail
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --json body --jq .body > "$RUNNER_TEMP/changelog.md"
+          {
+            cat .github/release-notice.md
+            printf '\n---\n\n'
+            cat "$RUNNER_TEMP/changelog.md"
+          } > "$RUNNER_TEMP/release-notes.md"
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --notes-file "$RUNNER_TEMP/release-notes.md"
+
       - name: Publish distribution to PyPI
         if: steps.tagged.outputs.tagged == 1
         uses: pypa/gh-action-pypi-publish@release/v1
