@@ -74,9 +74,14 @@ def test_notice_file_exists():
 def test_notice_names_each_change():
     """Each upcoming change from #48 is named, with what users need to do."""
     notice = plain(read_text(NOTICE))
-    # minimum Python 3.11, and the RHEL 9 way to get and use it
-    assert "Python 3.11" in notice
-    assert "RHEL 9" in notice
+    # minimum Python 3.11.5, not 3.11.0: fixed soupsieve releases need it (#46)
+    assert "Python 3.11.5 or newer" in notice
+    assert "Python 3.11 or newer" not in notice
+    assert "Minimum Python becomes 3.11.5" in notice
+    # the RHEL 9 way to get and use it: python3.11 is 3.11.2 on RHEL 9.2,
+    # 3.11.5 or newer from RHEL 9.3 on
+    assert "RHEL 9.3" in notice
+    assert "python3.11 --version" in notice
     assert "python3.11 -m pip install besapi" in notice
     # default branch rename, and how to update a local clone
     assert "master" in notice and "main" in notice
